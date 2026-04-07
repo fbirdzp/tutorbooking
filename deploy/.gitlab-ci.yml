@@ -1,0 +1,204 @@
+# Tutor Booking 项目 CI/CD 配置
+# 支持 GitLab CI 和 GitHub Actions
+
+stages:
+  - install
+  - test
+  - build
+  - deploy
+
+# ============================================
+# GitLab CI 配置 (.gitlab-ci.yml)
+# ============================================
+
+variables:
+  NODE_VERSION: "18"
+  DEPLOY_SERVER: $DEPLOY_SERVER        # 阿里云服务器IP
+  DEPLOY_USER: $DEPLOY_USER            # 部署用户（通常是 root）
+  DEPLOY_PATH: /var/www/tutor-booking  # 部署目录
+
+# 安装依赖
+install_backend:
+  stage: install
+  image: node:18
+  script:
+    - cd backend
+    - npm install --production
+  artifacts:
+    paths:
+      - backend/node_modules/
+    expire_in: 1 hour
+  only:
+    - develop
+    - main
+
+install_frontend:
+  stage: install
+  image: node:18
+  script:
+    - cd frontend
+    - npm install
+  artifacts:
+    paths:
+      - frontend/node_modules/
+    expire_in: 1 hour
+  only:
+    - develop
+    - main
+
+# 测试（后端）
+test_backend:
+  stage: test
+  image: node:18
+  script:
+    - cd backend
+    - npm install
+    - npm test
+  coverage: /Coverage: \d+/
+  only:
+    - develop
+    - main
+    - merge_requests
+
+# 测试（前端）
+test_frontend:
+  stage: test
+  image: node:18
+  script:
+    - cd frontend
+    - npm install
+    - npm run lint
+  only:
+    - develop
+    - main
+    - merge_requests
+
+# 构建前端
+build_frontend:
+  stage: build
+  image: node:18
+  script:
+    - cd frontend
+    - npm install
+    - npm run build
+  artifacts:
+    paths:
+      - frontend/dist/
+    expire_in: 1 week
+  only:
+    - develop
+    - main
+
+# 部署到开发环境
+deploy_develop:
+  stage: deploy
+  image: alpine:latest
+  before_script:
+    - apk add --no-cache openssh-client rsync
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - ssh-keyscan $DEPLOY_SERVER >> ~/.ssh/known_hosts
+  script:
+    - echo "Deploying to develop server..."
+    - rsync -avz --delete
+      --exclude='node_modules/'
+      --exclude='.env'
+      --exclude='.git/'
+      ./backend/ $DEPLOY_USER@$DEPLOY_SERVER:/var/www/tutor-booking/backend/
+    - rsync -avz --delete
+      --exclude='node_modules/'
+      --exclude='.git/'
+      ./frontend/dist/ $DEPLOY_USER@$DEPLOY_SERVER:/var/www/tutor-booking/frontend/dist/
+    - ssh $DEPLOY_USER@$DEPLOY_SERVER "cd /var/www/tutor-booking/backend && npm install --production"
+    - ssh $DEPLOY_USER@$DEPLOY_SERVER "systemctl restart tutor-booking"
+  environment:
+    name: develop
+    url: http://dev.yourdomain.com
+  only:
+    - develop
+
+# 部署到生产环境
+deploy_production:
+  stage: deploy
+  image: alpine:latest
+  before_script:
+    - apk add --no-cache openssh-client rsync
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - ssh-keyscan $DEPLOY_SERVER >> ~/.ssh/known_hosts
+  script:
+    - echo "Deploying to production server..."
+    - rsync -avz --delete
+      --exclude='node_modules/'
+      --exclude='.env'
+      --exclude='.git/'
+      ./backend/ $DEPLOY_USER@$DEPLOY_SERVER:/var/www/tutor-booking/backend/
+    - rsync -avz --delete
+      --exclude='node_modules/'
+      --exclude='.git/'
+      ./frontend/dist/ $DEPLOY_USER@$DEPLOY_SERVER:/var/www/tutor-booking/frontend/dist/
+    - ssh $DEPLOY_USER@$DEPLOY_SERVER "cd /var/www/tutor-booking/backend && npm install --production"
+    - ssh $DEPLOY_USER@$DEPLOY_SERVER "systemctl restart tutor-booking"
+  environment:
+    name: production
+    url: https://yourdomain.com
+  only:
+    - main
+  when: manual  # 生产部署需要手动触发
+
+# ============================================
+# GitHub Actions 配置 (.github/workflows/deploy.yml)
+# 需要在 GitHub 仓库设置 Secrets:
+# DEPLOY_SERVER, DEPLOY_USER, SSH_PRIVATE_KEY
+# ============================================
+
+# name: Deploy
+# 
+# on:
+#   push:
+#     branches: [main, develop]
+# 
+# jobs:
+#   deploy:
+#     runs-on: ubuntu-latest
+#     steps:
+#       - uses: actions/checkout@v3
+# 
+#       - name: Setup Node.js
+#         uses: actions/setup-node@v3
+#         with:
+#           node-version: '18'
+# 
+#       - name: Install Backend Dependencies
+#         run: |
+#           cd backend
+#           npm install
+# 
+#       - name: Install Frontend Dependencies
+#         run: |
+#           cd frontend
+#           npm install
+# 
+#       - name: Build Frontend
+#         run: |
+#           cd frontend
+#           npm run build
+#         env:
+#           VITE_API_URL: ${{ secrets.VITE_API_URL }}
+# 
+#       - name: Deploy to Server
+#         uses: appleboy/ssh-action@master
+#         with:
+#           host: ${{ secrets.DEPLOY_SERVER }}
+#           username: ${{ secrets.DEPLOY_USER }}
+#           key: ${{ secrets.SSH_PRIVATE_KEY }}
+#           script: |
+#             cd /var/www/tutor-booking
+#             rsync -avz --delete ./backend/ /var/www/tutor-booking/backend/
+#             rsync -avz --delete ./frontend/dist/ /var/www/tutor-booking/frontend/dist/
+#             cd backend && npm install --production
+#             systemctl restart tutor-booking
